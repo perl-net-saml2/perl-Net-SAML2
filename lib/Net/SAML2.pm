@@ -1,7 +1,7 @@
 use strict;
 use warnings;
 package Net::SAML2;
-our $VERSION = '0.90';
+our $VERSION = '0.91';
 
 require 5.012;
 
