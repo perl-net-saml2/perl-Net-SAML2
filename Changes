@@ -6,7 +6,8 @@ Revision history for Perl extension Net::SAML2.
 
     [Significant Changes]
     - Fix CVE-2026-151127: Forged Assertion inside ds:Signature is
-    returned as the trusted assertion (Reported by Lin Ao of CALab)
+    returned as the trusted assertion (Reported by Lin Ao, Zhiqiang Yang,
+    Yue Li, Lei Wang of Shanghai JiaoTong University).
     - Various TUTORIAL.md updates (@markov2)
 
     BREAKING CHANGE: As of Release 0.86, one of cacert, cert_text or
