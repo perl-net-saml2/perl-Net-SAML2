@@ -234,7 +234,11 @@ sub new_from_xml {
 
     my $substatus = $xpath->findvalue('samlp:StatusCode/@Value', $status_node);
 
-    my $nodes = $xpath->findnodes('//saml:EncryptedAssertion|//saml:Assertion', $response);
+    # The assertions of an ArtifactResponse are those of the Response
+    # that it wraps
+    my $base  = $is_artifact ? './samlp:Response' : '.';
+    my $nodes = $xpath->findnodes(
+        "$base/saml:EncryptedAssertion | $base/saml:Assertion", $response);
 
     return $self->new(
         dom    => $xml,

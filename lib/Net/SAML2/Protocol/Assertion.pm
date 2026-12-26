@@ -329,6 +329,17 @@ sub _get_trusted_assertion {
     my $xpath           = shift;
     my ($candidate_refs)  = @_;
 
+    # The positions the SAML 2.0 schema allows for the Assertion of a
+    # Response: a child of the Response, or of its EncryptedAssertion
+    # once decrypted.  The Response may be wrapped in an ArtifactResponse.
+    my $in_response = join ' | ', map { ($_, "./samlp:Response/$_") }
+        './saml:Assertion', './saml:EncryptedAssertion/saml:Assertion';
+
+    # An Assertion inside another Assertion, such as one in its
+    # <saml:Advice>, is supporting evidence: it is not the Assertion of
+    # the Response, whether or not it is signed.
+    my $nested = 'ancestor::saml:Assertion';
+
     my $assertion_node;
     for my $sign_id_ref (@$candidate_refs) {
         next unless (defined $sign_id_ref && XsdID->check($sign_id_ref));
@@ -343,10 +354,11 @@ sub _get_trusted_assertion {
         my $ns = $root->namespaceURI // '';
         if ($ln eq 'Assertion'
             && $ns eq 'urn:oasis:names:tc:SAML:2.0:assertion') {
+            next if $xpath->exists($nested, $root);
             $assertion_node = $root;
             last;
         }
-        my $asns = $xpath->findnodes('.//saml:Assertion', $root);
+        my $asns = $xpath->findnodes($in_response, $root);
         if ($asns->size) {
             $assertion_node = $asns->get_node(1);
             last;
@@ -832,7 +844,10 @@ sub authnstatement_subjectlocality {
     my $xpc = XML::LibXML::XPathContext->new;
     $xpc->registerNs('saml',  'urn:oasis:names:tc:SAML:2.0:assertion');
     my $subjectlocality;
-    my $xpath_base = '//saml:AuthnStatement/saml:SubjectLocality';
+    # Relative to the AuthnStatement of the trusted Assertion: a path
+    # starting with // searches the whole document, whatever the
+    # context node, and would find those of other Assertions
+    my $xpath_base = 'saml:SubjectLocality';
     if (my $nodes = $xpc->find($xpath_base, $self->authnstatement_object)) {
         my $node = $nodes->get_node(1);
         $subjectlocality = $node;
@@ -881,7 +896,8 @@ sub authnstatement_authncontext {
     my $xpc = XML::LibXML::XPathContext->new;
     $xpc->registerNs('saml',  'urn:oasis:names:tc:SAML:2.0:assertion');
     my $authncontext;
-    my $xpath_base = '//saml:AuthnStatement/saml:AuthnContext';
+    # Relative to the AuthnStatement of the trusted Assertion
+    my $xpath_base = 'saml:AuthnContext';
     if (my $nodes = $xpc->find($xpath_base, $self->authnstatement_object)) {
         my $node = $nodes->get_node(1);
         $authncontext = $node;
@@ -902,7 +918,10 @@ sub contextclass_authncontextclassref {
     return unless $authncontextclassref;
     my $xpc = XML::LibXML::XPathContext->new;
     $xpc->registerNs('saml',  'urn:oasis:names:tc:SAML:2.0:assertion');
-    if (my $value = $xpc->findvalue('//saml:AuthnContextClassRef', $self->authnstatement_object)) {
+    # Relative to the AuthnStatement of the trusted Assertion
+    if (my $value = $xpc->findvalue(
+            'saml:AuthnContext/saml:AuthnContextClassRef',
+            $self->authnstatement_object)) {
         $authncontextclassref = $value;
     }
     return $authncontextclassref;

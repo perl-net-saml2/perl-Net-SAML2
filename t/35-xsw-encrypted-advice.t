@@ -39,7 +39,7 @@ my $SUCCESS = 'urn:oasis:names:tc:SAML:2.0:status:Success';
 my $DENIED  = 'urn:oasis:names:tc:SAML:2.0:status:Responder';
 
 sub make_assertion {
-    my %p = (signature => '', advice => '', @_);
+    my %p = (signature => '', advice => '', authn => '', @_);
     my $now = strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(time - 60));
     my $exp = strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(time + 3600));
     my $advice = $p{advice} ? "<saml:Advice>$p{advice}</saml:Advice>" : '';
@@ -60,7 +60,7 @@ sub make_assertion {
     </saml:AudienceRestriction>
   </saml:Conditions>
   $advice
-  <saml:AuthnStatement AuthnInstant="$now" SessionIndex="_sess_$p{id}"/>
+  <saml:AuthnStatement AuthnInstant="$now" SessionIndex="_sess_$p{id}">$p{authn}</saml:AuthnStatement>
 </saml:Assertion>
 XML
 }
@@ -287,6 +287,85 @@ for my $anchor (sort keys %anchor) {
     };
     is($a && $a->nameid, 'lowuser@example',
         "$anchor: signed Assertion next to an encrypted signed one is accepted")
+        or diag $@;
+}
+
+# What is read from the AuthnStatement is that of the trusted Assertion,
+# not that of an unsigned one next to it
+{
+    my $authn = sub {
+        my ($address, $class) = @_;
+        return qq{<saml:SubjectLocality Address="$address"/>}
+             . "<saml:AuthnContext><saml:AuthnContextClassRef>$class"
+             . "</saml:AuthnContextClassRef></saml:AuthnContext>";
+    };
+    my $genuine = sign_root(make_assertion(
+        id     => '_own',
+        nameid => 'lowuser@example',
+        authn  => $authn->('192.0.2.1', 'urn:test:Password'),
+    ));
+    my $forged = make_assertion(
+        id     => '_evil',
+        nameid => 'admin@example',
+        authn  => $authn->('192.0.2.66', 'urn:test:MFA'),
+    );
+
+    my %order = (first => $forged . $genuine, last => $genuine . $forged);
+    for my $order (sort keys %order) {
+        my $a = eval {
+            parse(make_response(inner => $order{$order}), cacert => $idp_crt);
+        };
+        is($a && $a->nameid, 'lowuser@example',
+            "unsigned Assertion $order: NameID of the signed one") or diag $@;
+        is($a && $a->contextclass_authncontextclassref, 'urn:test:Password',
+            '... and its AuthnContextClassRef');
+        is($a && $a->subjectlocality_address, '192.0.2.1',
+            '... and its SubjectLocality');
+        my $context = $a && $a->authnstatement_authncontext;
+        is($context && $context->textContent, 'urn:test:Password',
+            '... and its AuthnContext');
+    }
+}
+
+# The Assertion of a Response is where the schema puts it
+for my $anchor (sort keys %anchor) {
+    my @anchor = @{ $anchor{$anchor} };
+    my $guard  = qr/XSW guard: no trusted signature anchors a <saml:Assertion>/;
+
+    # A signed Assertion in the Advice of an unsigned one is not the
+    # Assertion of the Response
+    throws_ok(
+        sub {
+            parse(make_response(inner => make_assertion(
+                id     => '_evil',
+                nameid => 'admin@example',
+                advice => $message{'own signed Assertion'},
+            )), @anchor);
+        },
+        $guard,
+        "$anchor: signed Assertion in the Advice of an unsigned one is not used");
+
+    # Nor is an Assertion elsewhere in a signed Response
+    throws_ok(
+        sub {
+            parse(sign_root(make_response(
+                signature => "<samlp:Extensions>$own</samlp:Extensions>",
+            )), @anchor);
+        },
+        $guard,
+        "$anchor: Assertion in the Extensions of a signed Response is not used");
+
+    # A signed Response in an unsigned wrapper keeps its Assertion
+    my $a = eval {
+        parse(make_response(
+            id    => '_outer',
+            inner => '<wrapper xmlns="urn:wrapper">'
+                   . sign_root(make_response(id => '_inner', inner => $own))
+                   . '</wrapper>',
+        ), @anchor);
+    };
+    is($a && $a->nameid, 'lowuser@example',
+        "$anchor: Assertion that is a child of the signed Response is used")
         or diag $@;
 }
 
