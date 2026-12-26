@@ -131,8 +131,9 @@ testing.
 
 =item B<require_signed_assertion>
 
-Boolean.  When true, a decrypted C<EncryptedAssertion> that carries no
-signature is rejected rather than accepted.
+Boolean.  When true, a response with a decrypted C<EncryptedAssertion> that
+carries no signature of its own is rejected rather than accepted.  This
+applies to every Assertion in a response that has an C<EncryptedAssertion>.
 
 =item B<issuer>
 
@@ -354,6 +355,36 @@ sub _get_trusted_assertion {
     return $assertion_node;
 }
 
+# Returns the ID of the element that a <ds:Signature> vouches for, or
+# nothing.  SAML (core, 5.4.2) requires a signature to have a single
+# Reference, to the ID of the element that directly contains it.  A
+# Signature that names any other element vouches for nothing.
+sub _signed_parent_id {
+    my ($class, $xpath, $sig) = @_;
+
+    my @refs = $xpath->findnodes('dsig:SignedInfo/dsig:Reference', $sig);
+    return unless @refs == 1;
+
+    my $uri = $refs[0]->getAttribute('URI') // '';
+    return unless $uri =~ s/^#//;
+    return unless XsdID->check($uri);
+
+    my $parent = $sig->parentNode;
+    return unless $parent && $parent->isa('XML::LibXML::Element');
+    return unless ($parent->getAttribute('ID') // '') eq $uri;
+
+    return $uri;
+}
+
+# XML::Sig's verify is true when any signature in the XML is good and the
+# others reference nothing, so on its own it does not tell which element
+# was signed.  This restricts it to the signatures that reference $id,
+# which must come from _signed_parent_id.
+sub _verify_only_id {
+    my ($class, $id) = @_;
+    return (id_attr => "//*[\@ID='$id']");
+}
+
 sub _trusted_signature_refs {
     my ($class, $xpath, $cacert, $cert_text) = @_;
 
@@ -379,12 +410,8 @@ sub _trusted_signature_refs {
 
         next unless @verify_with;
 
-        my $ref = $xpath->findvalue(
-            './dsig:SignedInfo/dsig:Reference/@URI', $sig);
+        my $ref = $class->_signed_parent_id($xpath, $sig);
         next unless defined $ref;
-        $ref =~ s/^#//;
-
-        next unless XsdID->check($ref);
 
         my $resolved = $xpath->findnodes("//*[\@ID='$ref']");
 
@@ -400,10 +427,16 @@ sub _trusted_signature_refs {
         my $genuine;
         for my $pem (@verify_with) {
             $genuine = try {
-                Net::SAML2::XML::Sig->new({
+                my $verifier = Net::SAML2::XML::Sig->new({
                     cert_text          => $pem,
                     no_xml_declaration => 1,
-                })->verify($node->toString);
+                    $class->_verify_only_id($ref),
+                });
+
+                # Independently of the restriction above: only a signature
+                # that covers $node itself makes it trusted
+                $verifier->verify($node->toString)
+                    && grep { $_ eq $ref } @{ $verifier->verified_ids };
             };
             last if $genuine;
         }
@@ -413,6 +446,12 @@ sub _trusted_signature_refs {
     }
 
     return @trusted_refs;
+}
+
+# The Assertions that are not part of another Assertion
+sub _outer_assertions {
+    my ($class, $xpath) = @_;
+    return $xpath->findnodes('//saml:Assertion[not(ancestor::saml:Assertion)]');
 }
 
 sub _verify_encrypted_assertion {
@@ -452,24 +491,32 @@ sub _verify_encrypted_assertion {
     );
     $xpath->setContextNode($xml);
 
-    my $assert_nodes = $xpath->findnodes('//saml:Assertion');
-    return $xml unless $assert_nodes->size;
-    my $assert = $assert_nodes->get_node(1);
+    # All of them: a signed Assertion must not hide an unsigned one after it
+    for my $assert ($self->_outer_assertions($xpath)) {
+        my @sigs = $xpath->findnodes('dsig:Signature', $assert);
+        unless (@sigs) {
+            next unless $require_signed_assertion;
+            croak(
+                "Decrypted assertion has no signature. Set require_signed_assertion => 0 "
+              . "to accept unsigned encrypted assertions (not recommended)."
+            );
+        }
 
-    unless ($xpath->exists('dsig:Signature', $assert)) {
-        return $xml unless $require_signed_assertion;
-        croak(
-            "Decrypted assertion has no signature. Set require_signed_assertion => 0 "
-          . "to accept unsigned encrypted assertions (not recommended)."
+        # The signature has to be that of this Assertion, not of something in it
+        my $signed_id = first { defined }
+            map { $self->_signed_parent_id($xpath, $_) } @sigs;
+        croak("XSW guard: the signature of the decrypted assertion does not "
+            . "reference that assertion")
+            unless defined $signed_id;
+
+        $self->verify_xml(
+            $assert->toString(),
+            no_xml_declaration => 1,
+            $self->_verify_only_id($signed_id),
+            $cert_text ? (cert_text => $cert_text) : (),
+            $cacert ? (cacert => $cacert) : (),
         );
     }
-
-    $self->verify_xml(
-        $assert->toString(),
-        no_xml_declaration => 1,
-        $cert_text ? (cert_text => $cert_text) : (),
-        $cacert ? (cacert => $cacert) : (),
-    );
 
     return $xml;
 }
@@ -526,6 +573,9 @@ sub new_from_xml {
         $require_signed_assertion,
     );
 
+    $xpath->setContextNode($xml);
+    my $checked = () = $class->_outer_assertions($xpath);
+
     my $dec = $class->_decrypt(
         $xml,
         key_file => $key_file,
@@ -534,6 +584,15 @@ sub new_from_xml {
     # ... and again in what was encrypted
     no_saml_in_signature($dec);
     $xpath->setContextNode($dec);
+
+    # This decrypts what the first decryption revealed.  An Assertion that
+    # only appears now has not been checked for a signature
+    if ($require_signed_assertion) {
+        my $found = () = $class->_outer_assertions($xpath);
+        croak("Assertion found by decrypting twice or outside an "
+            . "EncryptedAssertion, refused by require_signed_assertion => 1")
+            if $found > $checked;
+    }
 
     my @trusted_refs
         = $class->_trusted_signature_refs($xpath, $cacert, $cert_text);
