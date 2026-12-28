@@ -506,12 +506,14 @@ sub _verify_encrypted_assertion {
     # All of them: a signed Assertion must not hide an unsigned one after it
     for my $assert ($self->_outer_assertions($xpath)) {
         my @sigs = $xpath->findnodes('dsig:Signature', $assert);
-        unless (@sigs) {
-            next unless $require_signed_assertion;
+        if (!@sigs) {
             croak(
                 "Decrypted assertion has no signature. Set require_signed_assertion => 0 "
               . "to accept unsigned encrypted assertions (not recommended)."
-            );
+            ) if $require_signed_assertion;
+
+            # Unsigned and allowed to be: there is nothing to verify
+            next;
         }
 
         # The signature has to be that of this Assertion, not of something in it
