@@ -332,8 +332,8 @@ sub _get_trusted_assertion {
     # The positions the SAML 2.0 schema allows for the Assertion of a
     # Response: a child of the Response, or of its EncryptedAssertion
     # once decrypted.  The Response may be wrapped in an ArtifactResponse.
-    my $in_response = join ' | ', map { ($_, "./samlp:Response/$_") }
-        './saml:Assertion', './saml:EncryptedAssertion/saml:Assertion';
+    my $in_response = join ' | ', map { ("./$_", "./samlp:Response/$_") }
+        'saml:Assertion', 'saml:EncryptedAssertion/saml:Assertion';
 
     # An Assertion inside another Assertion, such as one in its
     # <saml:Advice>, is supporting evidence: it is not the Assertion of
