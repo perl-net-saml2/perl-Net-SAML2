@@ -14,7 +14,7 @@ use XML::Enc;
 use XML::LibXML::XPathContext;
 use Crypt::OpenSSL::X509;
 use Crypt::OpenSSL::Verify;
-use List::Util qw(first);
+use List::Util qw(any first);
 use URN::OASIS::SAML2 qw(STATUS_SUCCESS);
 use Carp qw(croak);
 use Net::SAML2::Types qw(XsdID);
@@ -448,7 +448,7 @@ sub _trusted_signature_refs {
                 # Independently of the restriction above: only a signature
                 # that covers $node itself makes it trusted
                 $verifier->verify($node->toString)
-                    && grep { $_ eq $ref } @{ $verifier->verified_ids };
+                    && any { $_ eq $ref } @{ $verifier->verified_ids };
             };
             last if $genuine;
         }
