@@ -369,6 +369,61 @@ for my $anchor (sort keys %anchor) {
         or diag $@;
 }
 
+# The other way around: the forged Assertion is in the clear and the
+# worthless Signature that names it is what is encrypted.  Any element
+# signed by the IdP will do in the Advice, such as its signed metadata.
+for my $anchor (sort keys %anchor) {
+    my @anchor = @{ $anchor{$anchor} };
+
+    my $metadata = XML::Sig->new({
+        x509               => 1,
+        key                => $idp_key,
+        cert               => $idp_crt,
+        no_xml_declaration => 1,
+    })->sign(
+        '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata"'
+      . ' ID="_md" entityID="http://idp.test/idp"><md:IDPSSODescriptor'
+      . ' protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"/>'
+      . '</md:EntityDescriptor>');
+
+    my %signed = (
+        'signed metadata' => $metadata,
+        'signed refusal'  => $message{'signed refusal'},
+    );
+    for my $name (sort keys %signed) {
+        my $worthless = worthless_signature($signed{$name}, '_evil');
+        $worthless =~ s{^<dsig:Signature\b}
+            {<dsig:Signature xmlns:dsig="http://www.w3.org/2000/09/xmldsig#"}
+            unless $worthless =~ /xmlns:dsig=/;
+
+        my $xml = make_response(
+            inner => make_assertion(
+                id     => '_evil',
+                nameid => 'admin@example',
+                advice => $signed{$name},
+            ) . encrypt($worthless),
+        );
+
+        for my $strict (0, 1) {
+            my $a = eval {
+                # Before decryption the only Signature is the genuine one
+                my $checked = Net::SAML2::Binding::POST->new(@anchor)
+                    ->handle_response(encode_base64($xml));
+                parse($checked, @anchor, require_signed_assertion => $strict);
+            };
+            my $err = $@;
+            ok(!$a, "$anchor: clear forged Assertion with $name in its Advice and "
+                  . "an encrypted worthless Signature is refused "
+                  . "(require_signed_assertion => $strict)")
+                or diag 'accepted as ' . $a->nameid;
+            like($err, $strict
+                    ? qr/Decrypted assertion has no signature/
+                    : qr/XSW guard: no trusted signature anchors a <saml:Assertion>/,
+                '... by the expected check');
+        }
+    }
+}
+
 # The forged Assertion has a good signature of its own, by the attacker
 for my $anchor (sort keys %anchor) {
     my $message = $message{'own signed Assertion'};
