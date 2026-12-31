@@ -14,7 +14,7 @@ use XML::Enc;
 use XML::LibXML::XPathContext;
 use Crypt::OpenSSL::X509;
 use Crypt::OpenSSL::Verify;
-use List::Util qw(first);
+use List::Util qw(any first);
 use URN::OASIS::SAML2 qw(STATUS_SUCCESS);
 use Carp qw(croak);
 use Net::SAML2::Types qw(XsdID);
@@ -448,7 +448,7 @@ sub _trusted_signature_refs {
                 # Independently of the restriction above: only a signature
                 # that covers $node itself makes it trusted
                 $verifier->verify($node->toString)
-                    && grep { $_ eq $ref } @{ $verifier->verified_ids };
+                    && any { $_ eq $ref } @{ $verifier->verified_ids };
             };
             last if $genuine;
         }
@@ -460,10 +460,14 @@ sub _trusted_signature_refs {
     return @trusted_refs;
 }
 
-# The Assertions that are not part of another Assertion
+# The Assertions that are not part of another Assertion.  Always as an
+# XML::LibXML::NodeList, whatever the context of the call: findnodes returns
+# a list of nodes in list context
 sub _outer_assertions {
     my ($class, $xpath) = @_;
-    return $xpath->findnodes('//saml:Assertion[not(ancestor::saml:Assertion)]');
+    my $nodes = $xpath->findnodes(
+        '//saml:Assertion[not(ancestor::saml:Assertion)]');
+    return $nodes;
 }
 
 sub _verify_encrypted_assertion {
@@ -504,14 +508,16 @@ sub _verify_encrypted_assertion {
     $xpath->setContextNode($xml);
 
     # All of them: a signed Assertion must not hide an unsigned one after it
-    for my $assert ($self->_outer_assertions($xpath)) {
+    for my $assert ($self->_outer_assertions($xpath)->get_nodelist) {
         my @sigs = $xpath->findnodes('dsig:Signature', $assert);
-        unless (@sigs) {
-            next unless $require_signed_assertion;
+        if (!@sigs) {
             croak(
                 "Decrypted assertion has no signature. Set require_signed_assertion => 0 "
               . "to accept unsigned encrypted assertions (not recommended)."
-            );
+            ) if $require_signed_assertion;
+
+            # Unsigned and allowed to be: there is nothing to verify
+            next;
         }
 
         # The signature has to be that of this Assertion, not of something in it
@@ -586,7 +592,8 @@ sub new_from_xml {
     );
 
     $xpath->setContextNode($xml);
-    my $checked = () = $class->_outer_assertions($xpath);
+    # The Assertions the signature check above has seen
+    my $checked = $class->_outer_assertions($xpath)->size;
 
     my $dec = $class->_decrypt(
         $xml,
@@ -600,7 +607,7 @@ sub new_from_xml {
     # This decrypts what the first decryption revealed.  An Assertion that
     # only appears now has not been checked for a signature
     if ($require_signed_assertion) {
-        my $found = () = $class->_outer_assertions($xpath);
+        my $found = $class->_outer_assertions($xpath)->size;
         croak("Assertion found by decrypting twice or outside an "
             . "EncryptedAssertion, refused by require_signed_assertion => 1")
             if $found > $checked;
